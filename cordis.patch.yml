@@ -1,0 +1,5 @@
+# dsh-john-tweaks: small tweaks to DSH collected in one default plugin.
+# First entry: the archived-session delete action in the sidebar row menu.
+- insert:
+    - id: john-tweaks
+      name: dsh-john-tweaks

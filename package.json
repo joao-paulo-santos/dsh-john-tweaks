@@ -1,0 +1,27 @@
+{
+  "name": "dsh-john-tweaks",
+  "version": "0.1.0",
+  "description": "John's tweaks: small quality-of-life adjustments to DSH gathered in one default plugin. Ships a delete action for archived sessions — one three-dots menu entry that removes exactly that session's storage and registry rows; unarchived sessions never see it.",
+  "type": "module",
+  "license": "MIT",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": []
+    }
+  }
+}

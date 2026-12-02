@@ -202,13 +202,16 @@ const buildClient = () => {
   }
   assert.ok(module_ !== undefined, 'client factory produced module.exports')
 
-  let component = undefined
+  const registrations = []
   module_.apply({
     slots: {
       inject: (_name, register) => register(),
-      register: (_def, entry) => { component = entry },
+      register: (def, entry) => registrations.push({ def, entry }),
     },
   })
+  const gated = registrations.find((r) => r.def.id === 'john-delete-archived-session')
+  assert.ok(gated !== undefined, 'the gated entry is registered')
+  const component = gated.entry
   assert.ok(typeof component === 'function', 'slot registration captured the entry component')
 
   const render = () => {

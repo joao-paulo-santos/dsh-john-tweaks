@@ -192,9 +192,9 @@ const buildClient = () => {
     },
   }
   globalThis.fetch = fetchFake
-  const moduleObj = { exports: {} }
+  // The real loader passes only require — the bundle must shim module itself.
   try {
-    new Function('window', 'module', source)(globalThis.window, moduleObj)
+    new Function('window', source)(globalThis.window)
   } finally {
     globalThis.window = savedWindow
     // The fetch fake stays installed until restore(): the entry's effect

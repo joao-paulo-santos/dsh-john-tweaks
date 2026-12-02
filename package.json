@@ -1,6 +1,6 @@
 {
   "name": "dsh-john-tweaks",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "John's tweaks: small quality-of-life adjustments to DSH gathered in one default plugin. Ships a delete action for archived sessions — one three-dots menu entry that removes exactly that session's storage and registry rows; unarchived sessions never see it.",
   "type": "module",
   "license": "MIT",

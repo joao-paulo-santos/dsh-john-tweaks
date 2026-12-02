@@ -18,9 +18,9 @@ under `~/.dsh/sessions/`, its projection cache rows, and its ids from the
 workspace registry (session list, archive set, pin set). Unarchived sessions
 never see the entry.
 
-The sidebar row itself stays listed until the next harness start, because the
-workspace registry keeps its in-memory list; after a restart the session is
-gone everywhere.
+The deletion goes through the workspace registry service first, so the row
+leaves the sidebar list right away; if a stale row lingers, a page reload
+clears it.
 
 ## Install
 

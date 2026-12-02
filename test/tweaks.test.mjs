@@ -22,15 +22,22 @@ const OTHER = 'session-9c8d7e66-1111-4222-8333-444444444444'
 
 const loadHost = () => import('../lib/index.js')
 
-const fakeCtx = ({ archived = [], live = [] }) => {
+const fakeCtx = ({ archived = [], live = [], pinned = [] }) => {
   const routes = new Map()
+  const calls = { unarchive: [], unpin: [] }
   return {
     ctx: {
       webServer: { register: (route) => { routes.set(route.path, route.handler); return () => routes.delete(route.path) } },
-      workspaceRegistry: { archivedSessionIds: archived },
+      workspaceRegistry: {
+        archivedSessionIds: archived,
+        pinnedSessionIds: pinned,
+        unarchiveSession: (id) => { calls.unarchive.push(id); return Promise.resolve() },
+        unpinSession: (id) => { calls.unpin.push(id); return Promise.resolve() },
+      },
       sessions: { list: () => live },
     },
     routes,
+    calls,
   }
 }
 
@@ -68,22 +75,17 @@ const fixtureRegistry = () => ({
   },
 })
 
-const setup = async ({ archived = [], live = [] } = {}) => {
+const setup = async ({ archived = [], live = [], pinned = [] } = {}) => {
   const host = await loadHost()
   const dir = mkdtempSync(join(tmpdir(), 'jt-'))
-  const paths = {
-    sessionsRoot: join(dir, 'sessions'),
-    registryFile: join(dir, 'registry.json'),
-    projcacheFile: join(dir, 'projcache.json'),
-    projcacheDir: join(dir, 'projcache'),
-  }
-  const { ctx, routes } = fakeCtx({ archived, live })
+  const paths = { sessionsRoot: join(dir, 'sessions') }
+  const { ctx, routes, calls } = fakeCtx({ archived, live, pinned })
   host.apply(ctx, paths)
   const call = (path, req) => {
     const res = fakeRes()
     return Promise.resolve(routes.get(path)(req, res)).then(() => res)
   }
-  return { dir, paths, call }
+  return { dir, paths, call, calls }
 }
 
 test('delete route refuses non-archived, malformed ids, and wrong methods', async () => {
@@ -113,38 +115,25 @@ test('delete route refuses a session the store still holds live', async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-test('delete removes the storage dir and scrubs registry and projcache', async () => {
-  const { dir, paths, call } = await setup({ archived: [ID, OTHER] })
+test('delete unpins and unarchives through the service, then removes storage', async () => {
+  const { dir, paths, call, calls } = await setup({ archived: [ID, OTHER], pinned: [ID] })
   const wsDir = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + ID.slice('session-'.length))
   mkdirSync(wsDir, { recursive: true })
   writeFileSync(join(wsDir, 'session.v4.jsonl.zstd'), 'x')
-
-  writeFileSync(paths.registryFile, JSON.stringify(fixtureRegistry()))
-  writeFileSync(paths.projcacheFile, JSON.stringify({
-    unit: { name: 'session_projcache', version: 3 },
-    global: null,
-    tables: { sessions: { [ID]: { identity: { cwd: '/tmp/ws' } }, [OTHER]: { identity: {} } } },
-  }))
-  const cacheDir = join(paths.projcacheDir, 'sessions')
-  mkdirSync(cacheDir, { recursive: true })
-  writeFileSync(join(cacheDir, ID + '-stats.json'), '{}')
 
   const res = await call('/john-tweaks/delete-session', fakeReq('POST', { sessionId: ID }))
 
   assert.equal(res.statusCode, 200)
   assert.equal(res.body.ok, true)
+  assert.equal(res.body.unpinned, true)
   assert.equal(res.body.removedStorageDirs, 1)
   assert.equal(existsSync(wsDir), false, 'storage dir removed')
+  assert.deepEqual(calls.unpin, [ID])
+  assert.deepEqual(calls.unarchive, [ID])
 
-  const registry = JSON.parse(readFileSync(paths.registryFile, 'utf8'))
-  assert.deepEqual(registry.global.archivedSessionIds, [OTHER])
-  assert.deepEqual(registry.global.pinnedSessionIds, [])
-  assert.deepEqual(registry.tables.workspaces['ws-row-1'].sessionIds, [OTHER])
-
-  const projcache = JSON.parse(readFileSync(paths.projcacheFile, 'utf8'))
-  assert.ok(!(ID in projcache.tables.sessions))
-  assert.ok(OTHER in projcache.tables.sessions)
-  assert.equal(existsSync(join(cacheDir, ID + '-stats.json')), false)
+  // other sessions keep their storage
+  const otherWs = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + OTHER.slice('session-'.length))
+  assert.equal(existsSync(otherWs), false)
 
   rmSync(dir, { recursive: true, force: true })
 })

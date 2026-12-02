@@ -24,20 +24,37 @@ const loadHost = () => import('../lib/index.js')
 
 const fakeCtx = ({ archived = [], live = [], pinned = [] }) => {
   const routes = new Map()
-  const calls = { unarchive: [], unpin: [] }
+  const state = {
+    initialized: true,
+    workspaceIds: ['ws-1'],
+    archivedSessionIds: [...archived],
+    pinnedSessionIds: [...pinned],
+  }
+  const rows = { 'ws-1': { path: '/tmp/ws', title: 'ws', sessionIds: [...archived, ...live] } }
+  const persisted = []
+  const registry = {
+    get archivedSessionIds() { return state.archivedSessionIds },
+    get pinnedSessionIds() { return state.pinnedSessionIds },
+    state,
+    global: { set: (next) => { persisted.push(next); state.archivedSessionIds = next.archivedSessionIds; state.pinnedSessionIds = next.pinnedSessionIds; return Promise.resolve() } },
+    table: {
+      get: (id) => rows[id],
+      set: (id, record) => { rows[id] = record; return Promise.resolve() },
+    },
+    enqueueOperation: (operation) => operation(),
+    rebuildEntities: () => {},
+  }
   return {
     ctx: {
       webServer: { register: (route) => { routes.set(route.path, route.handler); return () => routes.delete(route.path) } },
-      workspaceRegistry: {
-        archivedSessionIds: archived,
-        pinnedSessionIds: pinned,
-        unarchiveSession: (id) => { calls.unarchive.push(id); return Promise.resolve() },
-        unpinSession: (id) => { calls.unpin.push(id); return Promise.resolve() },
-      },
+      workspaceRegistry: registry,
       sessions: { list: () => live },
     },
     routes,
-    calls,
+    registry,
+    state,
+    rows,
+    persisted,
   }
 }
 
@@ -79,13 +96,13 @@ const setup = async ({ archived = [], live = [], pinned = [] } = {}) => {
   const host = await loadHost()
   const dir = mkdtempSync(join(tmpdir(), 'jt-'))
   const paths = { sessionsRoot: join(dir, 'sessions') }
-  const { ctx, routes, calls } = fakeCtx({ archived, live, pinned })
+  const { ctx, routes, state, rows, persisted } = fakeCtx({ archived, live, pinned })
   host.apply(ctx, paths)
   const call = (path, req) => {
     const res = fakeRes()
     return Promise.resolve(routes.get(path)(req, res)).then(() => res)
   }
-  return { dir, paths, call, calls }
+  return { dir, paths, call, state, rows, persisted }
 }
 
 test('delete route refuses non-archived, malformed ids, and wrong methods', async () => {
@@ -115,8 +132,8 @@ test('delete route refuses a session the store still holds live', async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-test('delete unpins and unarchives through the service, then removes storage', async () => {
-  const { dir, paths, call, calls } = await setup({ archived: [ID, OTHER], pinned: [ID] })
+test('delete scrubs the hydrated registry and removes storage', async () => {
+  const { dir, paths, call, state, rows, persisted } = await setup({ archived: [ID, OTHER], pinned: [ID] })
   const wsDir = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + ID.slice('session-'.length))
   mkdirSync(wsDir, { recursive: true })
   writeFileSync(join(wsDir, 'session.v4.jsonl.zstd'), 'x')
@@ -125,15 +142,13 @@ test('delete unpins and unarchives through the service, then removes storage', a
 
   assert.equal(res.statusCode, 200)
   assert.equal(res.body.ok, true)
-  assert.equal(res.body.unpinned, true)
   assert.equal(res.body.removedStorageDirs, 1)
   assert.equal(existsSync(wsDir), false, 'storage dir removed')
-  assert.deepEqual(calls.unpin, [ID])
-  assert.deepEqual(calls.unarchive, [ID])
 
-  // other sessions keep their storage
-  const otherWs = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + OTHER.slice('session-'.length))
-  assert.equal(existsSync(otherWs), false)
+  assert.deepEqual(state.archivedSessionIds, [OTHER])
+  assert.deepEqual(state.pinnedSessionIds, [])
+  assert.deepEqual(rows['ws-1'].sessionIds, [OTHER])
+  assert.equal(persisted.length, 1, 'state persisted through the domain')
 
   rmSync(dir, { recursive: true, force: true })
 })

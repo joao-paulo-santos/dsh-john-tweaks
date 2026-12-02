@@ -18,9 +18,8 @@ under `~/.dsh/sessions/`, its projection cache rows, and its ids from the
 workspace registry (session list, archive set, pin set). Unarchived sessions
 never see the entry.
 
-The deletion goes through the workspace registry service first, so the row
-leaves the sidebar list right away; if a stale row lingers, a page reload
-clears it.
+The deletion updates the running registry itself, so the row leaves the
+sidebar list on the spot — no reload needed.
 
 ## Install
 

@@ -24,37 +24,13 @@ const loadHost = () => import('../lib/index.js')
 
 const fakeCtx = ({ archived = [], live = [], pinned = [] }) => {
   const routes = new Map()
-  const state = {
-    initialized: true,
-    workspaceIds: ['ws-1'],
-    archivedSessionIds: [...archived],
-    pinnedSessionIds: [...pinned],
-  }
-  const rows = { 'ws-1': { path: '/tmp/ws', title: 'ws', sessionIds: [...archived, ...live] } }
-  const persisted = []
-  const registry = {
-    get archivedSessionIds() { return state.archivedSessionIds },
-    get pinnedSessionIds() { return state.pinnedSessionIds },
-    state,
-    global: { set: (next) => { persisted.push(next); state.archivedSessionIds = next.archivedSessionIds; state.pinnedSessionIds = next.pinnedSessionIds; return Promise.resolve() } },
-    table: {
-      get: (id) => rows[id],
-      set: (id, record) => { rows[id] = record; return Promise.resolve() },
-    },
-    enqueueOperation: (operation) => operation(),
-    rebuildEntities: () => {},
-  }
   return {
     ctx: {
       webServer: { register: (route) => { routes.set(route.path, route.handler); return () => routes.delete(route.path) } },
-      workspaceRegistry: registry,
+      workspaceRegistry: { archivedSessionIds: archived, pinnedSessionIds: pinned },
       sessions: { list: () => live },
     },
     routes,
-    registry,
-    state,
-    rows,
-    persisted,
   }
 }
 
@@ -95,14 +71,19 @@ const fixtureRegistry = () => ({
 const setup = async ({ archived = [], live = [], pinned = [] } = {}) => {
   const host = await loadHost()
   const dir = mkdtempSync(join(tmpdir(), 'jt-'))
-  const paths = { sessionsRoot: join(dir, 'sessions') }
-  const { ctx, routes, state, rows, persisted } = fakeCtx({ archived, live, pinned })
+  const paths = {
+    sessionsRoot: join(dir, 'sessions'),
+    registryFile: join(dir, 'registry.json'),
+    projcacheFile: join(dir, 'projcache.json'),
+    projcacheDir: join(dir, 'projcache'),
+  }
+  const { ctx, routes } = fakeCtx({ archived, live, pinned })
   host.apply(ctx, paths)
   const call = (path, req) => {
     const res = fakeRes()
     return Promise.resolve(routes.get(path)(req, res)).then(() => res)
   }
-  return { dir, paths, call, state, rows, persisted }
+  return { dir, paths, call }
 }
 
 test('delete route refuses non-archived, malformed ids, and wrong methods', async () => {
@@ -132,11 +113,20 @@ test('delete route refuses a session the store still holds live', async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-test('delete scrubs the hydrated registry and removes storage', async () => {
-  const { dir, paths, call, state, rows, persisted } = await setup({ archived: [ID, OTHER], pinned: [ID] })
+test('delete scrubs the registry file and removes storage', async () => {
+  const { dir, paths, call } = await setup({ archived: [ID, OTHER], pinned: [ID] })
   const wsDir = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + ID.slice('session-'.length))
   mkdirSync(wsDir, { recursive: true })
   writeFileSync(join(wsDir, 'session.v4.jsonl.zstd'), 'x')
+  writeFileSync(paths.registryFile, JSON.stringify({
+    unit: { name: 'workspace', version: 2 },
+    global: { initialized: true, workspaceIds: ['ws-1'], archivedSessionIds: [ID, OTHER], pinnedSessionIds: [ID] },
+    tables: { workspaces: { 'ws-row-1': { path: '/tmp/ws', title: 'ws', sessionIds: [ID, OTHER] } } },
+  }))
+  writeFileSync(paths.projcacheFile, JSON.stringify({
+    unit: { name: 'session_projcache', version: 3 }, global: null,
+    tables: { sessions: { [ID]: { identity: {} }, [OTHER]: { identity: {} } } },
+  }))
 
   const res = await call('/john-tweaks/delete-session', fakeReq('POST', { sessionId: ID }))
 
@@ -144,11 +134,10 @@ test('delete scrubs the hydrated registry and removes storage', async () => {
   assert.equal(res.body.ok, true)
   assert.equal(res.body.removedStorageDirs, 1)
   assert.equal(existsSync(wsDir), false, 'storage dir removed')
-
-  assert.deepEqual(state.archivedSessionIds, [OTHER])
-  assert.deepEqual(state.pinnedSessionIds, [])
-  assert.deepEqual(rows['ws-1'].sessionIds, [OTHER])
-  assert.equal(persisted.length, 1, 'state persisted through the domain')
+  const registry = JSON.parse(readFileSync(paths.registryFile, 'utf8'))
+  assert.deepEqual(registry.global.archivedSessionIds, [OTHER])
+  assert.deepEqual(registry.global.pinnedSessionIds, [])
+  assert.deepEqual(registry.tables.workspaces['ws-row-1'].sessionIds, [OTHER])
 
   rmSync(dir, { recursive: true, force: true })
 })
@@ -293,5 +282,6 @@ test('archived session renders Delete, confirms on the second click, then closes
   assert.ok(post !== undefined, 'delete POST issued')
   assert.deepEqual(JSON.parse(post.init.body), { sessionId: ID })
   await client.settle()
-  assert.equal(client.openLastValue(), false, 'menu dismissed after delete')
+  const done = findButton(client.render())
+  assert.match(textOf(done), /Deleted/, 'entry reports the done state')
 })

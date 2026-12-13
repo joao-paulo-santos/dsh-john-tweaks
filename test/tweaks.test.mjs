@@ -168,22 +168,23 @@ const fixtureCatalog = (dir, uuid, childUuids) => {
   }))
 }
 
-test('subagent count route reports every reachable descendant', async () => {
+test('subagent list route reports every reachable descendant', async () => {
   const { call, paths, dir } = await setup()
   fixtureCatalog(paths.projcacheSessionsDir, strip(ID), [strip(CHILD)])
   fixtureCatalog(paths.projcacheSessionsDir, strip(CHILD), [strip(GRANDCHILD)])
 
   const res = await call('/john-tweaks/subagents', fakeReq('GET', undefined, '/john-tweaks/subagents?sessionId=' + ID))
   assert.equal(res.statusCode, 200)
-  assert.equal(res.body.count, 2)
+  assert.deepEqual(res.body.entries.map((e) => e.sessionId), [CHILD, GRANDCHILD])
+  assert.equal(res.body.entries.every((e) => e.running === false), true)
 
   const bad = await call('/john-tweaks/subagents', fakeReq('GET', undefined, '/john-tweaks/subagents?sessionId=nope'))
   assert.equal(bad.statusCode, 400)
   rmSync(dir, { recursive: true, force: true })
 })
 
-test('delete-subagents removes descendants, skips live ones, clears the catalog', async () => {
-  const { call, paths, dir } = await setup({ live: [{ id: CHILD_LIVE }] })
+test('delete-subagents removes descendants, skips running ones, clears the catalog', async () => {
+  const { call, paths, dir } = await setup({ live: [{ id: CHILD_LIVE, running: true }] })
   fixtureCatalog(paths.projcacheSessionsDir, strip(ID), [strip(CHILD), strip(CHILD_LIVE)])
   fixtureCatalog(paths.projcacheSessionsDir, strip(CHILD), [strip(GRANDCHILD)])
   fixtureCatalog(paths.projcacheSessionsDir, strip(CHILD_LIVE), [])
@@ -211,7 +212,7 @@ test('delete-subagents removes descendants, skips live ones, clears the catalog'
   assert.equal(res.statusCode, 200)
   assert.equal(res.body.ok, true)
   assert.equal(res.body.deleted, 2)
-  assert.equal(res.body.skippedLive, 1)
+  assert.equal(res.body.skippedRunning, 1)
   assert.equal(res.body.clearedCatalog, true)
 
   assert.equal(existsSync(childDir), false, 'live-skipped child stays, deleted child storage removed')
@@ -228,6 +229,34 @@ test('delete-subagents removes descendants, skips live ones, clears the catalog'
   rmSync(dir, { recursive: true, force: true })
 })
 
+test('delete-subagent removes one entry, the child and its descendants', async () => {
+  const { call, paths, dir } = await setup({ live: [{ id: CHILD_LIVE, running: true }] })
+  fixtureCatalog(paths.projcacheSessionsDir, strip(ID), [strip(CHILD), strip(CHILD_LIVE)])
+  fixtureCatalog(paths.projcacheSessionsDir, strip(CHILD), [strip(GRANDCHILD)])
+  fixtureCatalog(paths.projcacheSessionsDir, strip(CHILD_LIVE), [])
+
+  const refused = await call('/john-tweaks/delete-subagent', fakeReq('POST', {
+    sessionId: ID, childSessionId: CHILD_LIVE,
+  }))
+  assert.equal(refused.statusCode, 409)
+  assert.match(refused.body.error, /running/)
+
+  const res = await call('/john-tweaks/delete-subagent', fakeReq('POST', {
+    sessionId: ID, childSessionId: CHILD,
+  }))
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.ok, true)
+  assert.equal(res.body.deleted, 2, 'the child and its grandchild')
+  assert.equal(res.body.removedEntry, true)
+
+  const parent = JSON.parse(readFileSync(join(paths.projcacheSessionsDir, strip(ID) + '.json'), 'utf8'))
+  const values = parent.record.rows.subagentCatalog.val.head.values
+  assert.deepEqual(values.map((e) => e.childId), [strip(CHILD_LIVE)], 'the entry leaves the parent catalog')
+  assert.equal(existsSync(join(paths.projcacheSessionsDir, strip(CHILD) + '.json')), false)
+  assert.equal(existsSync(join(paths.projcacheSessionsDir, strip(CHILD_LIVE) + '.json')), true, 'refused child untouched')
+  rmSync(dir, { recursive: true, force: true })
+})
+
 // ---- client half --------------------------------------------------------
 
 /** Evaluate the client bundle against a fake ModuleLoader + React, capture
@@ -239,6 +268,7 @@ const buildClient = () => {
   let hookIdx = 0
   let fetchCalls = []
   let currentArchived = []
+  let currentSubagents = []
   let lastOpenState = true
   const setOpenSpy = (value) => { hookSlots.openState = value; lastOpenState = value }
 
@@ -258,6 +288,9 @@ const buildClient = () => {
     fetchCalls.push({ url, init: init ?? null })
     if (url === '/john-tweaks/archived') {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ archivedSessionIds: currentArchived }) })
+    }
+    if (url.startsWith('/john-tweaks/subagents')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ entries: currentSubagents }) })
     }
     return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) })
   }
@@ -310,6 +343,7 @@ const buildClient = () => {
     restore,
     fetchCalls,
     setArchived: (ids) => { currentArchived = ids },
+    setSubagents: (entries) => { currentSubagents = entries },
     setOpen: (value) => { hookSlots.openState = value },
     openLastValue: () => lastOpenState,
   }

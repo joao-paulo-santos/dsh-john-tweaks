@@ -34,11 +34,11 @@ const fakeCtx = ({ archived = [], live = [], pinned = [] }) => {
   }
 }
 
-const fakeReq = (method, json) => {
+const fakeReq = (method, json, url = '/john-tweaks/delete-session') => {
   const body = typeof json === 'string' ? json : JSON.stringify(json)
   return {
     method,
-    url: '/john-tweaks/delete-session',
+    url,
     on: (event, fn) => {
       if (event === 'data') fn(body)
       if (event === 'end') fn()
@@ -76,6 +76,7 @@ const setup = async ({ archived = [], live = [], pinned = [] } = {}) => {
     registryFile: join(dir, 'registry.json'),
     projcacheFile: join(dir, 'projcache.json'),
     projcacheDir: join(dir, 'projcache'),
+    projcacheSessionsDir: join(dir, 'projcache', 'sessions'),
   }
   const { ctx, routes } = fakeCtx({ archived, live, pinned })
   host.apply(ctx, paths)
@@ -139,6 +140,91 @@ test('delete scrubs the registry file and removes storage', async () => {
   assert.deepEqual(registry.global.pinnedSessionIds, [])
   assert.deepEqual(registry.tables.workspaces['ws-row-1'].sessionIds, [OTHER])
 
+  rmSync(dir, { recursive: true, force: true })
+})
+
+// ---- subagent deletion --------------------------------------------------
+
+const CHILD = 'session-2c3d4e5f-0000-4000-8000-000000000002'
+const CHILD_LIVE = 'session-3d4e5f6a-0000-4000-8000-000000000003'
+const GRANDCHILD = 'session-4e5f6a7b-0000-4000-8000-000000000004'
+const strip = (id) => id.slice('session-'.length)
+
+/** One per-session projection file with a subagentCatalog row listing the
+ *  given child uuids, in the shape the running cache serves. */
+const fixtureCatalog = (dir, uuid, childUuids) => {
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, uuid + '.json'), JSON.stringify({
+    version: 7,
+    record: {
+      identity: { formatVersion: 4, createdAt: 1, isSeeded: false, inheritedEventCount: 0 },
+      rows: {
+        subagentCatalog: {
+          ver: 6, seq: 10,
+          val: { inheritedEventCount: 0, head: { values: childUuids.map((c) => ({ version: 3, childId: c, mode: 'continuable', label: 'x', name: 'n' })) } },
+        },
+      },
+    },
+  }))
+}
+
+test('subagent count route reports every reachable descendant', async () => {
+  const { call, paths, dir } = await setup()
+  fixtureCatalog(paths.projcacheSessionsDir, strip(ID), [strip(CHILD)])
+  fixtureCatalog(paths.projcacheSessionsDir, strip(CHILD), [strip(GRANDCHILD)])
+
+  const res = await call('/john-tweaks/subagents', fakeReq('GET', undefined, '/john-tweaks/subagents?sessionId=' + ID))
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.count, 2)
+
+  const bad = await call('/john-tweaks/subagents', fakeReq('GET', undefined, '/john-tweaks/subagents?sessionId=nope'))
+  assert.equal(bad.statusCode, 400)
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('delete-subagents removes descendants, skips live ones, clears the catalog', async () => {
+  const { call, paths, dir } = await setup({ live: [{ id: CHILD_LIVE }] })
+  fixtureCatalog(paths.projcacheSessionsDir, strip(ID), [strip(CHILD), strip(CHILD_LIVE)])
+  fixtureCatalog(paths.projcacheSessionsDir, strip(CHILD), [strip(GRANDCHILD)])
+  fixtureCatalog(paths.projcacheSessionsDir, strip(CHILD_LIVE), [])
+
+  const storage = (id) => {
+    const d = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + strip(id))
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 'session.v4.jsonl.zstd'), 'x')
+    return d
+  }
+  const childDir = storage(CHILD)
+  const grandDir = storage(GRANDCHILD)
+  const liveDir = storage(CHILD_LIVE)
+  writeFileSync(paths.registryFile, JSON.stringify({
+    unit: { name: 'workspace', version: 2 },
+    global: { initialized: true, workspaceIds: ['ws-1'], archivedSessionIds: [], pinnedSessionIds: [] },
+    tables: { workspaces: { 'ws-row-1': { path: '/tmp/ws', title: 'ws', sessionIds: [ID, CHILD, CHILD_LIVE, GRANDCHILD] } } },
+  }))
+  writeFileSync(paths.projcacheFile, JSON.stringify({
+    unit: { name: 'session_projcache', version: 3 }, global: null,
+    tables: { sessions: { [ID]: { identity: {} }, [CHILD]: { identity: {} } } },
+  }))
+
+  const res = await call('/john-tweaks/delete-subagents', fakeReq('POST', { sessionId: ID }))
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.ok, true)
+  assert.equal(res.body.deleted, 2)
+  assert.equal(res.body.skippedLive, 1)
+  assert.equal(res.body.clearedCatalog, true)
+
+  assert.equal(existsSync(childDir), false, 'live-skipped child stays, deleted child storage removed')
+  assert.equal(existsSync(grandDir), false, 'grandchild storage removed')
+  assert.equal(existsSync(liveDir), true, 'live child storage untouched')
+  assert.equal(existsSync(join(paths.projcacheSessionsDir, strip(CHILD) + '.json')), false, 'child cache file removed')
+  assert.equal(existsSync(join(paths.projcacheSessionsDir, strip(CHILD_LIVE) + '.json')), true, 'live child cache file untouched')
+  const registry = JSON.parse(readFileSync(paths.registryFile, 'utf8'))
+  assert.deepEqual(registry.tables.workspaces['ws-row-1'].sessionIds, [ID, CHILD_LIVE])
+  const flat = JSON.parse(readFileSync(paths.projcacheFile, 'utf8'))
+  assert.ok(!(CHILD in flat.tables.sessions), 'flat projcache row removed')
+  const parent = JSON.parse(readFileSync(join(paths.projcacheSessionsDir, strip(ID) + '.json'), 'utf8'))
+  assert.deepEqual(parent.record.rows.subagentCatalog.val.head.values, [], 'parent catalog emptied')
   rmSync(dir, { recursive: true, force: true })
 })
 

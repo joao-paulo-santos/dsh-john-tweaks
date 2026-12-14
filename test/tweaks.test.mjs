@@ -78,6 +78,7 @@ const setup = async ({ archived = [], live = [], pinned = [] } = {}) => {
     projcacheFile: join(dir, 'projcache.json'),
     projcacheDir: join(dir, 'projcache'),
     projcacheSessionsDir: join(dir, 'projcache', 'sessions'),
+    pendingFile: join(dir, 'pending.json'),
   }
   const { ctx, routes } = fakeCtx({ archived, live, pinned })
   host.apply(ctx, paths)
@@ -85,7 +86,7 @@ const setup = async ({ archived = [], live = [], pinned = [] } = {}) => {
     const res = fakeRes()
     return Promise.resolve(routes.get(path)(req, res)).then(() => res)
   }
-  return { dir, paths, call }
+  return { dir, paths, call, host, ctx }
 }
 
 test('delete route refuses non-archived, malformed ids, and wrong methods', async () => {
@@ -282,11 +283,43 @@ test('bulk delete rewrites a cold session history without catalog events', async
   rmSync(dir, { recursive: true, force: true })
 })
 
-test('bulk delete refuses a session the harness holds registered', async () => {
-  const { call, dir } = await setup({ live: [{ id: ID, running: false }] })
+test('bulk delete on an open session defers the history rewrite', async () => {
+  const { call, paths, dir } = await setup({ live: [{ id: ID, running: false }] })
+  fixtureCatalog(paths.projcacheSessionsDir, strip(ID), [strip(CHILD)])
+  const parentDir = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + strip(ID))
+  mkdirSync(parentDir, { recursive: true })
+  writeFileSync(join(parentDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(
+    JSON.stringify({ type: 'subagent/catalog', seq: 5, data: { childId: strip(CHILD) } }) + '\n')))
+
   const res = await call('/john-tweaks/delete-subagents', fakeReq('POST', { sessionId: ID }))
-  assert.equal(res.statusCode, 409)
-  assert.match(res.body.error, /open somewhere/)
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.deferred, true)
+  assert.equal(res.body.deleted, 1, 'the child data goes immediately')
+  assert.equal(existsSync(join(parentDir, 'session.v4.jsonl.zstd.bak')), false, 'history untouched while the fold is resident')
+  const marker = JSON.parse(readFileSync(paths.pendingFile, 'utf8'))
+  assert.deepEqual(marker, [ID], 'the session is marked for the boot sweep')
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('the boot sweep rewrites marked sessions and clears the markers', async () => {
+  const { call, paths, dir, host, ctx } = await setup({ live: [{ id: ID, running: false }] })
+  fixtureCatalog(paths.projcacheSessionsDir, strip(ID), [strip(CHILD)])
+  const parentDir = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + strip(ID))
+  mkdirSync(parentDir, { recursive: true })
+  writeFileSync(join(parentDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(
+    JSON.stringify({ type: 'subagent/catalog', seq: 5, data: { childId: strip(CHILD) } }) + '\n')))
+  writeFileSync(paths.pendingFile, JSON.stringify([ID]))
+
+  host.apply(ctx, paths)   // the next harness boot: the sweep runs before anything folds
+
+  const rewritten = zstdDecompressSync(readFileSync(join(parentDir, 'session.v4.jsonl.zstd'))).toString('utf8')
+  assert.equal(rewritten.includes('subagent/catalog'), false, 'history rewritten at boot')
+  assert.deepEqual(JSON.parse(readFileSync(paths.pendingFile, 'utf8')), [], 'markers cleared')
+  assert.equal(existsSync(join(paths.projcacheSessionsDir, strip(CHILD) + '.json')), false)
+
+  const res = await call('/john-tweaks/delete-subagents', fakeReq('POST', { sessionId: ID }))
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.deferred, true, 'a later click on the still-open session defers again')
   rmSync(dir, { recursive: true, force: true })
 })
 

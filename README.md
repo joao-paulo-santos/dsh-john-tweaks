@@ -34,14 +34,14 @@ source the Subagents list folds from, so the rows are gone permanently, even
 if the session keeps being used. The original history file is kept next to the
 rewrite as .bak.
 
-The button works on the session you are looking at, and that session is by
-definition open: its data (storage, cache rows, registry ids) deletes
-immediately, while the history rewrite defers to the next harness start,
-because the harness holds a session's list in memory while it lives and would
-rewrite the removal. One restart after deleting, and the rows are gone for
-good, even with continued use. Sessions that are not open anywhere are
-rewritten immediately. Running subagents are never deleted (stop them first).
-The parent session itself is never touched.
+The button deletes the subagent conversations' data (storage directories,
+cache rows, registry ids) immediately. The Subagents rows themselves are
+folded from the session's own event history and held in memory while the
+session is open, so for the session you are looking at the rows can only be
+removed by the sweep script while the harness is stopped; sessions that are
+not open anywhere are rewritten on the spot and the rows drop on reload.
+Running subagents are never deleted (stop them first). The parent session
+itself is never touched.
 
 ## Install
 ## Install

@@ -25,16 +25,22 @@ archived look until the next page load, which picks up the cleaned state.
 
 The Session panel gains an "Old subagents" section (right under the Subagents
 list) whenever the viewed session has reachable subagent descendants that are
-not running: children, grandchildren, and so on. Its body is one two-click
-"Delete all N subagents" button; pressing it removes every listed subagent
-conversation's storage directories, projection cache rows and files, and
-registry ids, and empties the parent's catalog row, so the panel's Subagents
-list drops the rows on its next read. Running subagents are never deleted
-(stop them first). The parent session itself is never touched. A live
-parent's in-memory catalog outlives the file edit, so the current session's
-own rows can linger in the Subagents list until the next harness start; a
-finished parent's rows drop on the next page load.
+not running. Its body is one two-click "Delete all N subagents" button.
 
+Deleting removes every listed subagent conversation (storage directories,
+projection cache rows and files, registry ids) **and rewrites the viewed
+session's stored history without its subagent/catalog events**, which is the
+source the Subagents list folds from, so the rows are gone permanently, even
+if the session keeps being used. The original history file is kept next to the
+rewrite as .bak.
+
+One rule: the session must not be open anywhere (the harness holds a session's
+list in memory while it does). The session you are looking at right now is
+always open, so for the current session: press the button, then restart the
+harness once; every other session cleans live. Running subagents are never
+deleted (stop them first). The parent session itself is never touched.
+
+## Install
 ## Install
 
 ```

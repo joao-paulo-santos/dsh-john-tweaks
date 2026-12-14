@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 
 const ID = 'session-1b2f0a44-0000-4000-8000-000000000001'
 const OTHER = 'session-9c8d7e66-1111-4222-8333-444444444444'
@@ -254,6 +255,38 @@ test('delete-subagent removes one entry, the child and its descendants', async (
   assert.deepEqual(values.map((e) => e.childId), [strip(CHILD_LIVE)], 'the entry leaves the parent catalog')
   assert.equal(existsSync(join(paths.projcacheSessionsDir, strip(CHILD) + '.json')), false)
   assert.equal(existsSync(join(paths.projcacheSessionsDir, strip(CHILD_LIVE) + '.json')), true, 'refused child untouched')
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('bulk delete rewrites a cold session history without catalog events', async () => {
+  const { call, paths, dir } = await setup()
+  fixtureCatalog(paths.projcacheSessionsDir, strip(ID), [strip(CHILD)])
+  const parentDir = join(paths.sessionsRoot, '--tmp-ws--', 'session-' + strip(ID))
+  mkdirSync(parentDir, { recursive: true })
+  const lines = [
+    JSON.stringify({ type: 'session', version: 4, id: ID }),
+    JSON.stringify({ type: 'subagent/catalog', seq: 5, data: { childId: strip(CHILD) } }),
+    JSON.stringify({ type: 'user/message', seq: 6, data: {} }),
+    JSON.stringify({ type: 'subagent/catalog', seq: 7, data: { childId: strip(GRANDCHILD) } }),
+  ]
+  writeFileSync(join(parentDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(lines.join('\n') + '\n')))
+
+  const res = await call('/john-tweaks/delete-subagents', fakeReq('POST', { sessionId: ID }))
+  assert.equal(res.statusCode, 200)
+  assert.equal(res.body.droppedCatalogEvents, 2)
+
+  const rewritten = zstdDecompressSync(readFileSync(join(parentDir, 'session.v4.jsonl.zstd'))).toString('utf8').trim().split('\n')
+  assert.equal(rewritten.some((line) => line.includes('subagent/catalog')), false, 'catalog events gone')
+  assert.equal(rewritten.some((line) => line.includes('user/message')), true, 'other events kept')
+  assert.equal(existsSync(join(parentDir, 'session.v4.jsonl.zstd.bak')), true, 'original kept as .bak')
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('bulk delete refuses a session the harness holds registered', async () => {
+  const { call, dir } = await setup({ live: [{ id: ID, running: false }] })
+  const res = await call('/john-tweaks/delete-subagents', fakeReq('POST', { sessionId: ID }))
+  assert.equal(res.statusCode, 409)
+  assert.match(res.body.error, /open somewhere/)
   rmSync(dir, { recursive: true, force: true })
 })
 
